@@ -1,0 +1,87 @@
+name: Build Android & HarmonyOS APK
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "mintbox-android-src.zip"
+      - "mintbox-web-deploy.zip"
+      - ".github/workflows/build-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Unpack Android project & embed offline web assets
+        run: |
+          mkdir -p android_build
+          unzip -qo mintbox-android-src.zip -d android_build
+          mkdir -p android_build/app/src/main/assets/www
+          unzip -qo mintbox-web-deploy.zip -d android_build/app/src/main/assets/www
+          ls -la android_build/app/src/main/assets/www
+
+      - name: Generate MintBox release signing keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore android_build/mintbox-release.jks \
+            -storepass mintbox2026 \
+            -keypass mintbox2026 \
+            -alias mintbox \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=MintBox Savings, OU=Mobile, O=MintBox, L=Shanghai, S=Shanghai, C=CN"
+
+      - name: Build signed Release APK
+        working-directory: android_build
+        env:
+          MINTBOX_KEYSTORE_PATH: ${{ github.workspace }}/android_build/mintbox-release.jks
+          MINTBOX_STORE_PASSWORD: mintbox2026
+          MINTBOX_KEY_ALIAS: mintbox
+          MINTBOX_KEY_PASSWORD: mintbox2026
+        run: |
+          gradle assembleRelease --no-daemon --stacktrace
+          ls -lh app/build/outputs/apk/release/
+
+      - name: Verify APK signature
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          echo "Using apksigner: $APKSIGNER"
+          "$APKSIGNER" verify --print-certs android_build/app/build/outputs/apk/release/app-release.apk
+          cp android_build/app/build/outputs/apk/release/app-release.apk MintBox-v1.0.0.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MintBox-Android-HarmonyOS-APK
+          path: MintBox-v1.0.0.apk
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v1.0.0 >/dev/null 2>&1; then
+            gh release upload v1.0.0 MintBox-v1.0.0.apk --clobber
+          else
+            gh release create v1.0.0 MintBox-v1.0.0.apk \
+              --title "拾光钱匣 MintBox v1.0.0 (Android & 鸿蒙离线版)" \
+              --notes "100% 本地离线运行的安卓 / 鸿蒙独立安装版 APK：内置 13 国 65 张真实无水印纸币 + 真实 3D 硬币，支持原生返回键、状态栏自适应、高清票根直存相册、JSON/CSV 备份导出。"
+          fi
